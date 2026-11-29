@@ -59,6 +59,9 @@ cargo clippy --workspace
 cargo test --workspace
 ```
 
+Without Visual Studio Build Tools / Windows SDK, see `docs/WINDOWS_GNU_BUILD.md`
+(`x86_64-pc-windows-gnu`, Japanese).
+
 `device-hub.exe` is a single portable binary — fonts and the icon are embedded;
 settings live in `%APPDATA%\DeviceHub\`.
 
@@ -153,5 +156,6 @@ cargo run --release -p device-hub
 ```
 
 `device-hub.exe` はフォント・アイコン埋め込みの単体バイナリです。設定は `%APPDATA%\DeviceHub\`。
+MSVC / Windows SDK なしでビルドする手順は `docs/WINDOWS_GNU_BUILD.md` (windows-gnu)。
 
 詳細は `docs/` と `AGENTS.md` を参照してください。
