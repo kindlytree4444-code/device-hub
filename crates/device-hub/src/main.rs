@@ -13,11 +13,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-// mimalloc: Windows の既定ヒープは free 済み領域を OS に返さず、
-// 長時間稼働でワーキングセットが膨らむ。mimalloc は未使用領域を
-// 解放し、断片化も抑える (Zed も同じ構成)。
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+// アロケータは標準 (System) のまま。mimalloc を windows-gnu で静的リンクすると
+// スレッド終了フックが登録されず、終了したスレッドのヒープが漏れ続ける (2026-11 に約 110GB)。
 
 use device_hub::app::{clear_component_chrome, Shell};
 use device_hub::autostart;
