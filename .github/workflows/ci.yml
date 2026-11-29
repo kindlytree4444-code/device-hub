@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:   # Actions タブから手動で実行する
 
 # 同じブランチへの連続 push では古い run を自動キャンセル。
 concurrency:
