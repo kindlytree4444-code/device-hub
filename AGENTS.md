@@ -21,6 +21,7 @@ docs/ADD_DEVICE.md      新デバイス追加の手順 (別セッション/別�
 docs/PROTOCOL_NOTES.md  Web configurator の解析結果 (コマンド表・アドレス・機能一覧)
 docs/LOGITECH_HIDPP.md  Logicool G (PRO Wireless) HID++ 2.0 解析・G HUB 置き換え・常駐・G HUB 削除
 docs/FRONTEND.md        フロントエンドの構造
+docs/WINDOWS_GNU_BUILD.md  MSVC / Windows SDK なしの windows-gnu ビルド手順
 ```
 
 ## 現状 (2026-11-15)
@@ -90,6 +91,7 @@ cp target/release/devhub_obs.dll "/c/ProgramData/obs-studio/plugins/devhub_obs/b
 ```
 
 Rust toolchain は `rust-toolchain.toml` で 1.95.0 固定 (gpui-kit 0.9.1 の要求)。
+MSVC / Windows SDK なしでビルドするときは `docs/WINDOWS_GNU_BUILD.md` (windows-gnu)。
 Linux でも `cargo check` は通る (gpui-pre-wgpu は vendor の backdrop を知らないので、Linux で
 ビルドするときだけ `.cargo/config.toml` で wgpu 側に 2 行のパッチが要る — Windows では不要)。
 
