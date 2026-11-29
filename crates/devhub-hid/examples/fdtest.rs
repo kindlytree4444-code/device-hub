@@ -27,30 +27,6 @@ fn cmd(dev: &hidapi::HidDevice, c: u8, addr: u16, data: &[u8]) -> Vec<u8> {
     }
 }
 
-fn ee(dev: &hidapi::HidDevice, addr: u16) -> Vec<u8> {
-    let mut f = [0u8; 17];
-    f[0] = 8;
-    f[1] = 8;
-    f[3] = (addr >> 8) as u8;
-    f[4] = addr as u8;
-    f[5] = 10;
-    let s: u32 = f[..16].iter().map(|&b| b as u32).sum();
-    f[16] = 85u32.wrapping_sub(s) as u8;
-    dev.write(&f).unwrap();
-    let dl = Instant::now() + Duration::from_millis(500);
-    loop {
-        let mut b = [0u8; 64];
-        match dev.read_timeout(&mut b, 100) {
-            Ok(n) if n >= 17 && b[1] == 8 => return b[..17].to_vec(),
-            _ => {
-                if Instant::now() > dl {
-                    return vec![];
-                }
-            }
-        }
-    }
-}
-
 fn main() {
     let api = transport::open().unwrap();
     let d = api
