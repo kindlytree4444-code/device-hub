@@ -33,12 +33,13 @@ mod imp {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::{
         GetRawInputBuffer, GetRawInputData, GetRawInputDeviceInfoW, RegisterRawInputDevices,
-        HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDI_DEVICENAME,
-        RIM_TYPEMOUSE, RID_INPUT,
+        HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK,
+        RIDI_DEVICENAME, RIM_TYPEMOUSE, RID_INPUT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassExW,
-        TranslateMessage, CW_USEDEFAULT, MSG, WM_INPUT, WNDCLASSEXW, WS_OVERLAPPED,
+        TranslateMessage, CW_USEDEFAULT, GIDC_REMOVAL, MSG, WM_INPUT, WM_INPUT_DEVICE_CHANGE,
+        WNDCLASSEXW, WS_OVERLAPPED,
     };
 
     /// Hz 計測窓。
@@ -245,6 +246,9 @@ mod imp {
     unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         if msg == WM_INPUT {
             on_input(l);
+        } else if msg == WM_INPUT_DEVICE_CHANGE && w == GIDC_REMOVAL as usize {
+            let mut m = METER.lock().unwrap_or_else(|p| p.into_inner());
+            m.devs.remove(&(l as usize));
         }
         DefWindowProcW(hwnd, msg, w, l)
     }
@@ -299,13 +303,13 @@ mod imp {
             RAWINPUTDEVICE {
                 usUsagePage: 0x01,
                 usUsage: 0x02, // マウス
-                dwFlags: RIDEV_INPUTSINK,
+                dwFlags: RIDEV_INPUTSINK | RIDEV_DEVNOTIFY,
                 hwndTarget: hwnd,
             },
             RAWINPUTDEVICE {
                 usUsagePage: 0x01,
                 usUsage: 0x06, // キーボード
-                dwFlags: RIDEV_INPUTSINK,
+                dwFlags: RIDEV_INPUTSINK | RIDEV_DEVNOTIFY,
                 hwndTarget: hwnd,
             },
         ];
@@ -521,6 +525,8 @@ mod imp {
             hi = hi.max(i);
         }
         if lo <= hi {
+            // 片方の hDevice から入力が途絶えると最古のバケットが固定され、履歴が伸び続けるため。
+            let lo = lo.max(hi.saturating_sub(HIST_LEN as u64 - 1));
             st.hist = (lo..=hi)
                 .map(|i| *merged_buckets.get(&i).unwrap_or(&0) as f32 / (BUCKET_MS as f32 / 1000.))
                 .collect();
@@ -539,6 +545,48 @@ mod imp {
         }
         st.segs.sort_by(|a, b| a.age_s.partial_cmp(&b.age_s).unwrap_or(std::cmp::Ordering::Equal));
         Some(st)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn hist_for(vidpid: (u16, u16), buckets: &[(usize, u64, u32)]) -> Vec<f32> {
+            {
+                let mut m = METER.lock().unwrap_or_else(|p| p.into_inner());
+                for &(handle, index, count) in buckets {
+                    let mut dev = Dev::new();
+                    dev.vidpid = Some(Some(vidpid));
+                    dev.buckets.push_back((index, count));
+                    m.devs.insert(handle, dev);
+                }
+            }
+            let snapshot = stats(vidpid.0, vidpid.1);
+            let mut m = METER.lock().unwrap_or_else(|p| p.into_inner());
+            for &(handle, _, _) in buckets {
+                m.devs.remove(&handle);
+            }
+            snapshot.unwrap().hist
+        }
+
+        #[test]
+        fn hist_limits_span_across_devices() {
+            let hist = hist_for(
+                (0xFFFF, 0xFFF0),
+                &[(usize::MAX - 1, 2, 1), (usize::MAX - 2, 100, 3)],
+            );
+            assert_eq!(hist.len(), HIST_LEN);
+            assert_eq!(hist.last().copied(), Some(3.0 / (BUCKET_MS as f32 / 1000.0)));
+        }
+
+        #[test]
+        fn hist_keeps_short_span() {
+            let hist = hist_for(
+                (0xFFFF, 0xFFF1),
+                &[(usize::MAX - 3, 2, 1), (usize::MAX - 4, 10, 1)],
+            );
+            assert_eq!(hist.len(), 9);
+        }
     }
 }
 
