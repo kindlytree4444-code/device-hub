@@ -220,6 +220,7 @@ pub struct Hub {
     fw_pending: HashSet<DeviceId>,
     out: UnboundedSender<Msg>,
     scanning: Arc<AtomicBool>,
+    scan_tx: Sender<(u64, Arc<dyn HubBackend>)>,
 }
 
 /// 実機バックエンドを開く。`DEVHUB_DEMO=1` か、実機が開けなければデモ。
@@ -241,6 +242,21 @@ impl Hub {
         backend.watch(Box::new(move |ev| {
             let _ = tx.unbounded_send(Msg::Event(ev));
         }));
+        let scanning = Arc::new(AtomicBool::new(false));
+        let flag = scanning.clone();
+        let scan_out = out.clone();
+        let (scan_tx, rx) = mpsc::channel::<(u64, Arc<dyn HubBackend>)>();
+        // NVIDIA の D3D11 ドライバーはスレッド終了ごとに 192B を残すため、列挙には常駐スレッドを使う。
+        std::thread::Builder::new()
+            .name("devhub-scan".into())
+            .spawn(move || {
+                for (gen, b) in rx {
+                    let r = b.scan().map_err(|e| e.to_string());
+                    flag.store(false, Ordering::Release);
+                    let _ = scan_out.unbounded_send(Msg::Scanned { gen, res: r });
+                }
+            })
+            .expect("spawn devhub-scan");
         Self {
             backend,
             demo,
@@ -254,7 +270,8 @@ impl Hub {
             fw_native: false,
             fw_pending: HashSet::new(),
             out,
-            scanning: Arc::new(AtomicBool::new(false)),
+            scanning,
+            scan_tx,
         }
     }
 
@@ -279,14 +296,7 @@ impl Hub {
         }
         self.scan_gen += 1;
         let gen = self.scan_gen;
-        let b = self.backend.clone();
-        let out = self.out.clone();
-        let flag = self.scanning.clone();
-        std::thread::spawn(move || {
-            let r = b.scan().map_err(|e| e.to_string());
-            flag.store(false, Ordering::Release);
-            let _ = out.unbounded_send(Msg::Scanned { gen, res: r });
-        });
+        let _ = self.scan_tx.send((gen, self.backend.clone()));
     }
 
     pub fn session(&self, id: &DeviceId) -> Option<&Session> {
@@ -1913,5 +1923,87 @@ mod worker_queue_tests {
             filter: PeqFilter::Peak,
         }]);
         assert!(state_compatible(&caps, &peq).is_err());
+    }
+}
+
+#[cfg(test)]
+mod scan_thread_tests {
+    use super::*;
+    use futures::channel::mpsc::UnboundedReceiver;
+    use std::sync::Mutex;
+    use std::thread;
+    use std::time::Instant;
+
+    #[derive(Default)]
+    struct RecordingBackend {
+        scans: Mutex<Vec<thread::Thread>>,
+    }
+
+    impl HubBackend for RecordingBackend {
+        fn scan(&self) -> HubResult<Vec<DeviceInfo>> {
+            self.scans.lock().unwrap().push(thread::current());
+            Ok(vec![])
+        }
+
+        fn driver(&self, id: &DeviceId) -> HubResult<Arc<dyn DeviceDriver>> {
+            Err(HubError::NotFound(id.clone()))
+        }
+    }
+
+    fn await_scan(hub: &mut Hub, rx: &mut UnboundedReceiver<Msg>, expected_gen: u64) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if let Ok(m) = rx.try_recv() {
+                let scanned = matches!(&m, Msg::Scanned { .. });
+                if let Msg::Scanned { gen, res } = &m {
+                    assert_eq!(*gen, expected_gen);
+                    assert!(res.is_ok());
+                }
+                hub.handle(m);
+                if scanned {
+                    return;
+                }
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        panic!("timed out waiting for scan {expected_gen}");
+    }
+
+    #[test]
+    fn repeated_scans_use_one_named_thread() {
+        let backend = Arc::new(RecordingBackend::default());
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let mut hub = Hub::new(backend.clone(), tx);
+        for gen in 1..=3 {
+            hub.scan();
+            await_scan(&mut hub, &mut rx, gen);
+        }
+        let scans = backend.scans.lock().unwrap();
+        assert_eq!(scans.len(), 3);
+        assert_ne!(scans[0].id(), thread::current().id());
+        for scan in scans.iter() {
+            assert_eq!(scan.id(), scans[0].id());
+            assert_eq!(scan.name(), Some("devhub-scan"));
+        }
+    }
+
+    #[test]
+    fn switching_backend_reuses_scan_thread() {
+        let a = Arc::new(RecordingBackend::default());
+        let b = Arc::new(RecordingBackend::default());
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let mut hub = Hub::new(a.clone(), tx);
+        hub.scan();
+        await_scan(&mut hub, &mut rx, 1);
+        hub.switch_backend(b.clone());
+        await_scan(&mut hub, &mut rx, 2);
+        // 2 回目を受け取った時点で、専用スレッドは 1 回目の backend を手放している。
+        assert_eq!(Arc::strong_count(&a), 1);
+        let a_scans = a.scans.lock().unwrap();
+        let b_scans = b.scans.lock().unwrap();
+        assert_eq!(a_scans.len(), 1);
+        assert_eq!(b_scans.len(), 1);
+        assert_eq!(a_scans[0].id(), b_scans[0].id());
     }
 }
